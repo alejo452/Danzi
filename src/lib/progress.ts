@@ -8,12 +8,13 @@
 // 3. Atuendos comprados y atuendo activo de Xi Bao.
 // 4. Tiempo de estudio y repasos recordados u olvidados de cada día (para las estadísticas).
 // 5. Palabras escritas a mano en papel de cada día (ejercicio con la cámara de la APK).
+// 6. Cosas de la tienda (accesorios de Xi Bao y paquetes de frases), rondas y parejas del juego de cada día, y récords.
 import { addDays, dayKey } from './dates';
 import { DEFAULT_OUTFIT, isOutfitId } from './outfits';
 import type { Deck } from './queue';
 import type { StoredCard } from './srs';
 
-export const PROGRESS_VERSION = 5;
+export const PROGRESS_VERSION = 6;
 
 export type DeckKind = 'read' | 'write';
 
@@ -24,7 +25,7 @@ export type Settings = {
   newWritePerDay: number;
   autoSpeak: boolean;
   pinyinFront: boolean;
-  /** Actividades del día (tarjetas, palabras escritas, ejercicios de habla y palabras en papel) para abrir el sobre rojo. */
+  /** Actividades del día (tarjetas, palabras escritas, ejercicios de habla, palabras en papel y rondas del juego) para abrir el sobre rojo. */
   dailyGoal: number;
 };
 
@@ -34,6 +35,7 @@ export type Settings = {
  * Desde la versión 4, para las estadísticas: t = segundos de estudio; rr = respuestas a tarjetas que ya estaban en
  * repaso y rf = de esas, las olvidadas («Otra vez»); wr y wf, lo mismo en escritura.
  * Desde la versión 5: pa = palabras escritas a mano en papel que Danzi leyó bien en la foto.
+ * Desde la versión 6: g = rondas terminadas del juego Parejas; gp = parejas acertadas en el juego.
  */
 export type DayLog = {
   r?: number;
@@ -48,6 +50,8 @@ export type DayLog = {
   wr?: number;
   wf?: number;
   pa?: number;
+  g?: number;
+  gp?: number;
 };
 
 export type Rewards = {
@@ -67,6 +71,10 @@ export type Rewards = {
   /** Atuendo activo de Xi Bao y atuendos comprados. */
   outfit: string;
   outfits: string[];
+  /** Accesorio que Xi Bao tiene al lado ('' si ninguno). Tiene que estar en `items`. */
+  accessory: string;
+  /** Otras cosas compradas en la tienda: accesorios y paquetes de frases (src/lib/shop.ts). */
+  items: string[];
 };
 
 export type Progress = {
@@ -77,6 +85,8 @@ export type Progress = {
   /** Cupo extra de palabras nuevas que el usuario pidió para un día concreto. */
   extra: { date: string; read: number; write: number };
   rewards: Rewards;
+  /** Récords: id → mejor marca (por ejemplo, parejas en un minuto). Los ids están en src/lib/pairs.ts. */
+  best: Record<string, number>;
   updatedAt: number;
 };
 
@@ -96,12 +106,27 @@ export const EARN = {
   /** Escribir en papel cuesta más que una tarjeta. El tope evita sacar monedas con fotos de textos de internet. */
   paper: 2,
   paperCap: 10,
+  /** Juego Parejas: una moneda por cada `gamePairs` parejas, hasta `gamePairCap` parejas al día. */
+  gamePairs: 2,
+  gamePairCap: 30,
 } as const;
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export function freshRewards(): Rewards {
-  return { coins: 0, envelopes: {}, seals: {}, shields: 0, shielded: [], theme: DEFAULT_THEME, themes: [DEFAULT_THEME], outfit: DEFAULT_OUTFIT, outfits: [DEFAULT_OUTFIT] };
+  return {
+    coins: 0,
+    envelopes: {},
+    seals: {},
+    shields: 0,
+    shielded: [],
+    theme: DEFAULT_THEME,
+    themes: [DEFAULT_THEME],
+    outfit: DEFAULT_OUTFIT,
+    outfits: [DEFAULT_OUTFIT],
+    accessory: '',
+    items: [],
+  };
 }
 
 export function freshProgress(): Progress {
@@ -112,6 +137,7 @@ export function freshProgress(): Progress {
     log: {},
     extra: { date: '', read: 0, write: 0 },
     rewards: freshRewards(),
+    best: {},
     updatedAt: 0,
   };
 }
@@ -143,7 +169,30 @@ function normalizeRewards(raw: unknown): Rewards {
     ? [...new Set([DEFAULT_OUTFIT, ...raw.outfits.filter(isOutfitId)])]
     : f.outfits;
   const outfit = isOutfitId(raw.outfit) && outfits.includes(raw.outfit) ? raw.outfit : DEFAULT_OUTFIT;
-  return { coins: count(raw.coins), envelopes, seals, shields: Math.min(MAX_SHIELDS, count(raw.shields)), shielded, theme, themes, outfit, outfits };
+  // Hasta la versión 5 no había accesorios ni paquetes de frases. Los ids que esta versión no conoce se conservan:
+  // pueden ser compras hechas con una versión más nueva.
+  const items = Array.isArray(raw.items) ? [...new Set(raw.items.filter((i): i is string => typeof i === 'string' && i !== ''))] : f.items;
+  const accessory = typeof raw.accessory === 'string' && items.includes(raw.accessory) ? raw.accessory : '';
+  return {
+    coins: count(raw.coins),
+    envelopes,
+    seals,
+    shields: Math.min(MAX_SHIELDS, count(raw.shields)),
+    shielded,
+    theme,
+    themes,
+    outfit,
+    outfits,
+    accessory,
+    items,
+  };
+}
+
+/** Récords guardados: solo números enteros mayores que cero. */
+function normalizeBest(raw: unknown): Record<string, number> {
+  const best: Record<string, number> = {};
+  if (isObject(raw)) for (const [id, n] of Object.entries(raw)) if (count(n) > 0) best[id] = count(n);
+  return best;
 }
 
 /** Acepta datos guardados o importados (de cualquier versión) y devuelve un progreso válido, sin perder lo que se pueda conservar. */
@@ -166,12 +215,14 @@ export function normalizeProgress(raw: unknown): Progress {
       // Versión 1 no tenía meta diaria.
       dailyGoal: count(settings.dailyGoal) || f.settings.dailyGoal,
     } as Settings,
-    // Las versiones 4 y 5 solo agregan contadores opcionales a cada día (tiempo, repasos recordados y palabras en
-    // papel): los días de antes sirven tal cual.
+    // Las versiones 4, 5 y 6 solo agregan contadores opcionales a cada día (tiempo, repasos recordados, palabras en
+    // papel y rondas del juego): los días de antes sirven tal cual.
     log: isObject(raw.log) ? (raw.log as Record<string, DayLog>) : {},
     extra: { date: String(extra.date ?? ''), read: Number(extra.read) || 0, write: Number(extra.write) || 0 },
     // Versión 1 no tenía recompensas: se empieza en cero y los sellos ya ganados quedan por recoger.
     rewards: normalizeRewards(raw.rewards),
+    // Hasta la versión 5 no había récords.
+    best: normalizeBest(raw.best),
     updatedAt: Number(raw.updatedAt) || 0,
   };
 }
@@ -191,15 +242,18 @@ export function todayLog(p: Progress, now: Date): Required<DayLog> {
     wr: l.wr ?? 0,
     wf: l.wf ?? 0,
     pa: l.pa ?? 0,
+    g: l.g ?? 0,
+    gp: l.gp ?? 0,
   };
 }
 
 /**
  * Tope de segundos que cuenta una respuesta, como en Anki: desde que aparece la tarjeta, la palabra o el ejercicio
  * hasta que se responde. Si alguien se va a mitad, no se suma todo ese rato. La escritura, con varios caracteres
- * por palabra, tiene más margen, y la de papel (escribir y tomar la foto) más todavía.
+ * por palabra, tiene más margen, y la de papel (escribir y tomar la foto) más todavía. Una ronda del juego cuenta
+ * hasta 5 minutos.
  */
-export const ANSWER_CAP_S = { read: 60, write: 120, speak: 60, paper: 180 } as const;
+export const ANSWER_CAP_S = { read: 60, write: 120, speak: 60, paper: 180, game: 300 } as const;
 
 /** Segundos que se cuentan para una respuesta: desde que apareció (ms) hasta ahora (ms), sin pasar del tope. */
 export function answerSeconds(startedAt: number, now: number, cap: number): number {
@@ -304,18 +358,48 @@ export function paperCoinsLeft(p: Progress, now: Date): number {
   return Math.max(0, EARN.paperCap - todayLog(p, now).pa);
 }
 
+/** Monedas que da el juego en un día con esas parejas acertadas: una por cada EARN.gamePairs, hasta el tope. */
+function gameCoins(pairs: number): number {
+  return Math.floor(Math.min(pairs, EARN.gamePairCap) / EARN.gamePairs);
+}
+
+/**
+ * Suma una ronda terminada del juego Parejas, con las parejas acertadas, y guarda el récord `recordId` si `score` lo
+ * supera. La ronda cuenta como una actividad; las monedas salen del total de parejas del día (gameCoins), así que el
+ * tope no depende de cómo se repartan entre rondas. `seconds`: lo que duró la ronda, para el tiempo de estudio.
+ */
+export function recordGame(p: Progress, now: Date, pairs: number, seconds: number, record?: { id: string; score: number }): Progress {
+  // Una ronda sin ninguna pareja no cuenta como práctica.
+  if (!(pairs > 0)) return p;
+  const key = dayKey(now);
+  const l = { ...(p.log[key] ?? {}) };
+  const before = l.gp ?? 0;
+  l.g = (l.g ?? 0) + 1;
+  l.gp = before + Math.round(pairs);
+  if (seconds > 0) l.t = (l.t ?? 0) + Math.round(seconds);
+  const coins = gameCoins(l.gp) - gameCoins(before);
+  if (coins > 0) l.c = (l.c ?? 0) + coins;
+  const best = record && record.score > (p.best[record.id] ?? 0) ? { ...p.best, [record.id]: Math.round(record.score) } : p.best;
+  return { ...p, log: { ...p.log, [key]: l }, rewards: { ...p.rewards, coins: p.rewards.coins + coins }, best, updatedAt: now.getTime() };
+}
+
+/** Cuántas parejas más del juego dan monedas hoy. */
+export function gamePairsLeft(p: Progress, now: Date): number {
+  return Math.max(0, EARN.gamePairCap - todayLog(p, now).gp);
+}
+
 export function addExtraNew(p: Progress, kind: DeckKind, n: number, now: Date): Progress {
   const key = dayKey(now);
   const base = p.extra.date === key ? p.extra : { date: key, read: 0, write: 0 };
   return { ...p, extra: { ...base, [kind]: base[kind] + n }, updatedAt: now.getTime() };
 }
 
-/** Actividades de un día: tarjetas, palabras escritas, ejercicios de habla y palabras en papel. */
+/** Actividades de un día: tarjetas, palabras escritas, ejercicios de habla, palabras en papel y rondas del juego. */
 export function activities(l?: DayLog): number {
-  return l ? (l.r ?? 0) + (l.w ?? 0) + (l.h ?? 0) + (l.pa ?? 0) : 0;
+  return l ? (l.r ?? 0) + (l.w ?? 0) + (l.h ?? 0) + (l.pa ?? 0) + (l.g ?? 0) : 0;
 }
 
-/** Si ese día hubo práctica (tarjetas, escritura, habla o papel). */
+/** Si ese día hubo práctica (tarjetas, escritura, habla, papel o juego). */
 export function practiced(l?: DayLog): boolean {
   return activities(l) > 0;
 }

@@ -53,8 +53,7 @@ describe('lo que se mide para las estadísticas', () => {
   it('el progreso de la versión anterior sirve tal cual', () => {
     const v3 = { ...freshProgress(), v: 3, log: { '2026-11-08': { r: 20, n: 5, c: 25 } } };
     const p = normalizeProgress(JSON.parse(JSON.stringify(v3)));
-    expect(PROGRESS_VERSION).toBe(5);
-    expect(p.v).toBe(5);
+    expect(p.v).toBe(PROGRESS_VERSION);
     expect(p.log).toEqual({ '2026-11-08': { r: 20, n: 5, c: 25 } });
     expect(todayLog(p, new Date('2026-11-08T10:00:00')).t).toBe(0);
   });

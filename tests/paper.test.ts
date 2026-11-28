@@ -69,11 +69,10 @@ describe('escritura en papel: monedas y actividad', () => {
 });
 
 describe('escritura en papel: formato del progreso y sincronización', () => {
-  it('el progreso de la versión 4 sirve tal cual en la 5', () => {
+  it('el progreso de la versión 4 sirve tal cual', () => {
     const v4 = { ...freshProgress(), v: 4, decks: { read: { '1': card() }, write: {} }, log: { '2026-11-08': { r: 20, n: 5, c: 25, t: 600, rr: 10, rf: 1 } } };
     const p = normalizeProgress(JSON.parse(JSON.stringify(v4)));
-    expect(PROGRESS_VERSION).toBe(5);
-    expect(p.v).toBe(5);
+    expect(p.v).toBe(PROGRESS_VERSION);
     expect(p.log).toEqual(v4.log);
     expect(p.decks.read['1']).toEqual(v4.decks.read['1']);
     expect(todayLog(p, new Date('2026-11-08T10:00:00')).pa).toBe(0);

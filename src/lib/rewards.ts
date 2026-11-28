@@ -92,15 +92,23 @@ export function bestStreak(p: Progress): number {
 
 export const SHIELD_PRICE = 50;
 
-export type Theme = { id: string; name: string; desc: string; price: number };
+/** `hz` y `py`: cómo se llama en chino, con su pinyin (tests/shop.test.ts lo revisa). */
+export type Theme = { id: string; hz: string; py: string; name: string; desc: string; price: number };
 
-/** Temas de color. Sus colores están en src/styles.css (:root[data-accent="…"]), con versión oscura. */
+/**
+ * Temas de color. Sus colores están en src/styles.css ([data-accent="…"]), con versión oscura.
+ * Los ids son claves del progreso y los precios los usa la sincronización: no se cambian.
+ */
 export const THEMES: Theme[] = [
-  { id: 'laca', name: 'Laca', desc: 'El rojo laca de siempre.', price: 0 },
-  { id: 'jade', name: 'Jade', desc: 'Verde jade, la piedra de la buena suerte.', price: 150 },
-  { id: 'tinta', name: 'Tinta', desc: 'Azul tinta, sereno y profundo.', price: 150 },
-  { id: 'oro', name: 'Oro', desc: 'Dorado imperial.', price: 250 },
-  { id: 'ciruelo', name: 'Ciruelo', desc: 'Flor de ciruelo, que florece en invierno.', price: 250 },
+  { id: 'laca', hz: '漆', py: 'qī', name: 'Laca', desc: 'El rojo laca de siempre.', price: 0 },
+  { id: 'jade', hz: '玉', py: 'yù', name: 'Jade', desc: 'Verde jade, la piedra de la buena suerte.', price: 150 },
+  { id: 'tinta', hz: '墨', py: 'mò', name: 'Tinta', desc: 'Azul tinta, sereno y profundo.', price: 150 },
+  { id: 'mandarina', hz: '橘子', py: 'júzi', name: 'Mandarina', desc: 'Naranja mandarina, la fruta de la buena suerte en Año Nuevo.', price: 150 },
+  { id: 'cielo', hz: '天空', py: 'tiānkōng', name: 'Cielo', desc: 'Azul cielo despejado.', price: 150 },
+  { id: 'celadon', hz: '青瓷', py: 'qīngcí', name: 'Celadón', desc: 'El verde azulado de la porcelana antigua.', price: 200 },
+  { id: 'glicina', hz: '紫藤', py: 'zǐténg', name: 'Glicina', desc: 'Morado, como las flores de glicina en primavera.', price: 200 },
+  { id: 'oro', hz: '金', py: 'jīn', name: 'Oro', desc: 'Dorado imperial.', price: 250 },
+  { id: 'ciruelo', hz: '梅花', py: 'méihuā', name: 'Ciruelo', desc: 'Flor de ciruelo, que florece en invierno.', price: 250 },
 ];
 
 export type BuyResult = { ok: true; p: Progress } | { ok: false; reason: 'coins' | 'max' | 'owned' | 'unknown'; missing?: number };
@@ -147,6 +155,12 @@ export type SealStats = {
   earned: number;
   shieldedDays: number;
   envelopes: number;
+  /** Juego Parejas: rondas terminadas, parejas acertadas en total y la mejor ronda de un minuto. */
+  gameRounds: number;
+  gamePairs: number;
+  bestPairs: number;
+  /** Cosas compradas en la tienda: atuendos, temas y accesorios (sin contar lo que viene gratis). */
+  bought: number;
 };
 
 export function sealStats(p: Progress): SealStats {
@@ -160,11 +174,16 @@ export function sealStats(p: Progress): SealStats {
   let spoke = 0;
   let fullDays = 0;
   let earned = 0;
+  let gameRounds = 0;
+  let gamePairs = 0;
   for (const l of Object.values(p.log)) {
     spoke += l.h ?? 0;
     earned += l.c ?? 0;
+    gameRounds += l.g ?? 0;
+    gamePairs += l.gp ?? 0;
     if ((l.r ?? 0) > 0 && (l.w ?? 0) > 0 && (l.h ?? 0) > 0) fullDays++;
   }
+  const r = p.rewards;
   return {
     learned: Object.keys(p.decks.read).length,
     written: Object.keys(p.decks.write).length,
@@ -174,8 +193,13 @@ export function sealStats(p: Progress): SealStats {
     best: bestStreak(p),
     byLevel,
     earned,
-    shieldedDays: p.rewards.shielded.length,
-    envelopes: Object.keys(p.rewards.envelopes).length,
+    shieldedDays: r.shielded.length,
+    envelopes: Object.keys(r.envelopes).length,
+    gameRounds,
+    gamePairs,
+    bestPairs: Math.max(0, ...PAIR_RECORDS.map((id) => p.best[id] ?? 0)),
+    // El tema Laca y el atuendo clásico vienen con la app.
+    bought: r.themes.length - 1 + (r.outfits.length - 1) + r.items.length,
   };
 }
 
@@ -192,6 +216,11 @@ export type Seal = {
 
 const levelWords = (id: string) => LEVELS.find((l) => l.id === id)?.words ?? 0;
 
+/** Récords del juego Parejas (uno por modo: significado y pinyin). Son claves de `Progress.best`: no se cambian. */
+export const PAIR_RECORDS = ['parejas-es', 'parejas-py'];
+/** Parejas en un minuto que pide el sello «Veloz». */
+const FAST_PAIRS = 15;
+
 /** Sellos (印章). Cada uno se gana una sola vez y da monedas. Nunca cambies un id: es la clave en el progreso. */
 export const SEALS: Seal[] = [
   { id: 'inicio', hz: '开始', name: 'Primer paso', desc: 'Aprende tu primera palabra.', coins: 10, goal: 1, value: (s) => s.learned },
@@ -199,6 +228,8 @@ export const SEALS: Seal[] = [
   { id: 'cien', hz: '百', name: 'Cien palabras', desc: 'Aprende 100 palabras.', coins: 60, goal: 100, value: (s) => s.learned },
   { id: 'quinientas', hz: '五百', name: 'Quinientas palabras', desc: 'Aprende 500 palabras.', coins: 150, goal: 500, value: (s) => s.learned },
   { id: 'mil', hz: '千', name: 'Mil palabras', desc: 'Aprende 1000 palabras: todo el HSK 1, 2 y 3.', coins: 300, goal: 1000, value: (s) => s.learned },
+  { id: 'dosmil', hz: '两千', name: 'Dos mil palabras', desc: 'Aprende 2000 palabras: todo hasta el HSK 4.', coins: 500, goal: 2000, value: (s) => s.learned },
+  { id: 'cincomil', hz: '五千', name: 'Cinco mil palabras', desc: 'Aprende 5000 palabras.', coins: 1000, goal: 5000, value: (s) => s.learned },
   { id: 'racha3', hz: '三天', name: 'Tres días seguidos', desc: 'Practica 3 días seguidos.', coins: 15, goal: 3, value: (s) => s.best },
   { id: 'racha7', hz: '一周', name: 'Una semana', desc: 'Practica 7 días seguidos.', coins: 40, goal: 7, value: (s) => s.best },
   { id: 'racha30', hz: '一个月', name: 'Un mes', desc: 'Practica 30 días seguidos.', coins: 150, goal: 30, value: (s) => s.best },
@@ -208,12 +239,20 @@ export const SEALS: Seal[] = [
   { id: 'voz', hz: '说', name: 'Primera voz', desc: 'Haz tu primer ejercicio de habla.', coins: 10, goal: 1, value: (s) => s.spoke },
   { id: 'completo', hz: '一天', name: 'Día completo', desc: 'Repasa, escribe y habla el mismo día.', coins: 30, goal: 1, value: (s) => s.fullDays },
   { id: 'dominio', hz: '会', name: 'Lo dominas', desc: 'Domina 50 palabras: que vuelvan cada 21 días o más.', coins: 80, goal: 50, value: (s) => s.mastered },
+  { id: 'experto', hz: '高手', name: 'Experto', desc: 'Domina 500 palabras.', coins: 300, goal: 500, value: (s) => s.mastered },
   { id: 'hsk1', hz: '一级', name: 'HSK 1 completo', desc: 'Aprende todas las palabras del HSK 1.', coins: 150, goal: levelWords('1'), value: (s) => s.byLevel['1'] ?? 0 },
   { id: 'hsk2', hz: '二级', name: 'HSK 2 completo', desc: 'Aprende todas las palabras del HSK 2.', coins: 120, goal: levelWords('2'), value: (s) => s.byLevel['2'] ?? 0 },
   { id: 'hsk3', hz: '三级', name: 'HSK 3 completo', desc: 'Aprende todas las palabras del HSK 3.', coins: 250, goal: levelWords('3'), value: (s) => s.byLevel['3'] ?? 0 },
+  { id: 'hsk4', hz: '四级', name: 'HSK 4 completo', desc: 'Aprende todas las palabras del HSK 4.', coins: 400, goal: levelWords('4'), value: (s) => s.byLevel['4'] ?? 0 },
+  { id: 'hsk5', hz: '五级', name: 'HSK 5 completo', desc: 'Aprende todas las palabras del HSK 5.', coins: 600, goal: levelWords('5'), value: (s) => s.byLevel['5'] ?? 0 },
+  { id: 'hsk6', hz: '六级', name: 'HSK 6 completo', desc: 'Aprende todas las palabras del HSK 6.', coins: 700, goal: levelWords('6'), value: (s) => s.byLevel['6'] ?? 0 },
   { id: 'sobre', hz: '红包', name: 'Primer sobre rojo', desc: 'Cumple la meta del día y abre tu sobre rojo.', coins: 10, goal: 1, value: (s) => s.envelopes },
   { id: 'ahorro', hz: '钱', name: 'Ahorrador', desc: 'Gana 500 monedas en total.', coins: 50, goal: 500, value: (s) => s.earned },
   { id: 'salvado', hz: '安全', name: 'A salvo', desc: 'Un protector salvó tu racha.', coins: 20, goal: 1, value: (s) => s.shieldedDays },
+  { id: 'juego', hz: '游戏', name: 'A jugar', desc: 'Termina tu primera ronda de Parejas.', coins: 10, goal: 1, value: (s) => s.gameRounds },
+  { id: 'parejas', hz: '配对', name: 'Cien parejas', desc: 'Une 100 parejas en el juego.', coins: 60, goal: 100, value: (s) => s.gamePairs },
+  { id: 'veloz', hz: '快', name: 'Veloz', desc: `Une ${FAST_PAIRS} parejas en una ronda de un minuto.`, coins: 80, goal: FAST_PAIRS, value: (s) => s.bestPairs },
+  { id: 'coleccion', hz: '收藏', name: 'Coleccionista', desc: 'Compra 5 cosas en la tienda.', coins: 50, goal: 5, value: (s) => s.bought },
 ];
 
 /** Sellos ganados que todavía no se han recogido. */

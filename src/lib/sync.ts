@@ -7,8 +7,10 @@
 // - tarjetas: la que se repasó más recientemente;
 // - actividad de cada día, monedas y protectores: se suman los cambios de los dos lados (base + Δlocal + Δremoto),
 //   así cuenta lo que se hizo en cada dispositivo;
-// - sobres rojos, sellos, días salvados, temas y atuendos comprados: se unen;
-// - ajustes, tema y atuendo activo: gana el cambio de este dispositivo.
+// - sobres rojos, sellos, días salvados y cosas compradas (temas, atuendos, accesorios): se unen, y lo que se compró
+//   en los dos lados se cobra una sola vez;
+// - récords: el mejor;
+// - ajustes, tema, atuendo y accesorio activos: gana el cambio de este dispositivo.
 //
 // Sin base (la primera vez en este dispositivo, o después de cargar un archivo) se toma lo mayor de cada lado:
 // la tarjeta más reciente, el máximo de cada contador y de las monedas, la unión de sellos y temas. Así nunca se
@@ -16,6 +18,8 @@
 import { DEFAULT_THEME, MAX_SHIELDS, PROGRESS_VERSION, type DayLog, type Progress, type Rewards, type Settings } from './progress';
 import { DEFAULT_OUTFIT, OUTFITS } from './outfits';
 import type { Deck } from './queue';
+import { THEMES } from './rewards';
+import { itemPrice } from './shop';
 import type { StoredCard } from './srs';
 
 /** JSON con las claves en orden: dos objetos con el mismo contenido dan el mismo texto. */
@@ -82,7 +86,7 @@ function mergeDeck(base: Deck | undefined, local: Deck, remote: Deck): Deck {
   return mergeKeys(base, local, remote, (l, r) => (l && r ? newerCard(l, r) : (l ?? r)));
 }
 
-const LOG_FIELDS = ['r', 'n', 'w', 'wn', 'h', 'c', 't', 'rr', 'rf', 'wr', 'wf', 'pa'] as const;
+const LOG_FIELDS = ['r', 'n', 'w', 'wn', 'h', 'c', 't', 'rr', 'rf', 'wr', 'wf', 'pa', 'g', 'gp'] as const;
 
 /** Con base: base + Δlocal + Δremoto (nunca menos de 0). Sin base: el mayor. */
 function mergeCount(b: number | undefined, l: number, r: number): number {
@@ -123,22 +127,37 @@ function mergeSettings(base: Settings | undefined, local: Settings, remote: Sett
   return out as unknown as Settings;
 }
 
+/** Lo que costó lo que los dos lados compraron después de la base: se pagó dos veces. */
+function paidTwice(base: string[], local: string[], remote: string[], price: (id: string) => number): number {
+  return local.filter((id) => remote.includes(id) && !base.includes(id)).reduce((sum, id) => sum + price(id), 0);
+}
+
+/** Lo activo (tema, atuendo, accesorio): con base, el lado que lo cambió (si ambos, este); sin base, el más reciente. */
+function mergeActive(base: string | undefined, local: string, remote: string, localIsNewer: boolean): string {
+  if (base === undefined) return localIsNewer ? local : remote;
+  return local !== base ? local : remote;
+}
+
 function mergeRewards(base: Rewards | undefined, local: Rewards, remote: Rewards, localIsNewer: boolean): Rewards {
   const themes = [...new Set([DEFAULT_THEME, ...local.themes, ...remote.themes])];
-  const theme = base ? (local.theme !== base.theme ? local.theme : remote.theme) : localIsNewer ? local.theme : remote.theme;
+  const theme = mergeActive(base?.theme, local.theme, remote.theme, localIsNewer);
   const outfits = [...new Set([DEFAULT_OUTFIT, ...local.outfits, ...remote.outfits])];
-  const outfit = base ? (local.outfit !== base.outfit ? local.outfit : remote.outfit) : localIsNewer ? local.outfit : remote.outfit;
-  // Si dos dispositivos compraron el mismo atuendo desde la misma base, se cobra una sola vez.
+  const outfit = mergeActive(base?.outfit, local.outfit, remote.outfit, localIsNewer);
+  const items = [...new Set([...local.items, ...remote.items])];
+  const accessory = mergeActive(base?.accessory, local.accessory, remote.accessory, localIsNewer);
+  // Si dos dispositivos compraron lo mismo desde la misma base, se cobra una sola vez.
   // Se devuelve el duplicado antes de limitar el saldo a cero (también si ambos gastaron todo).
-  const duplicateOutfitCost = base ? OUTFITS.reduce((sum, item) =>
-    !base.outfits.includes(item.id) && local.outfits.includes(item.id) && remote.outfits.includes(item.id)
-      ? sum + item.price : sum, 0) : 0;
+  const duplicateCost = base
+    ? paidTwice(base.outfits, local.outfits, remote.outfits, (id) => OUTFITS.find((o) => o.id === id)?.price ?? 0) +
+      paidTwice(base.themes, local.themes, remote.themes, (id) => THEMES.find((t) => t.id === id)?.price ?? 0) +
+      paidTwice(base.items, local.items, remote.items, itemPrice)
+    : 0;
   const seals: Record<string, string> = { ...remote.seals };
   for (const [id, day] of Object.entries(local.seals)) if (!seals[id] || day < seals[id]) seals[id] = day;
   const envelopes: Record<string, number> = { ...remote.envelopes };
   for (const [day, n] of Object.entries(local.envelopes)) envelopes[day] = Math.max(n, envelopes[day] ?? 0);
   return {
-    coins: base ? Math.max(0, local.coins + remote.coins - base.coins + duplicateOutfitCost) : mergeCount(undefined, local.coins, remote.coins),
+    coins: base ? Math.max(0, local.coins + remote.coins - base.coins + duplicateCost) : mergeCount(undefined, local.coins, remote.coins),
     envelopes,
     seals,
     shields: Math.min(MAX_SHIELDS, mergeCount(base?.shields, local.shields, remote.shields)),
@@ -147,7 +166,14 @@ function mergeRewards(base: Rewards | undefined, local: Rewards, remote: Rewards
     themes,
     outfit: outfits.includes(outfit) ? outfit : DEFAULT_OUTFIT,
     outfits,
+    accessory: items.includes(accessory) ? accessory : '',
+    items,
   };
+}
+
+/** Récords: de cada uno, la mejor marca. Si un lado los borró y el otro no los cambió, quedan borrados. */
+function mergeBest(base: Record<string, number> | undefined, local: Record<string, number>, remote: Record<string, number>) {
+  return mergeKeys(base, local, remote, (l, r) => Math.max(l ?? 0, r ?? 0) || undefined);
 }
 
 /**
@@ -166,6 +192,7 @@ export function mergeProgress(base: Progress | undefined, local: Progress, remot
     log: mergeLog(base?.log, local.log, remote.log),
     extra: mergeExtra(base?.extra, local.extra, remote.extra),
     rewards: mergeRewards(base?.rewards, local.rewards, remote.rewards, localIsNewer),
+    best: mergeBest(base?.best, local.best, remote.best),
     updatedAt: Math.max(local.updatedAt, remote.updatedAt),
   };
 }

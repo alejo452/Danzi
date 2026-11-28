@@ -1,39 +1,18 @@
 // Xi Bao (喜宝): qué dice según cómo va el día y que el pinyin de sus frases sea correcto.
-import { pinyin } from 'pinyin-pro';
 import { describe, expect, it } from 'vitest';
 import { addDays, dayKey } from '../src/lib/dates';
 import { MASCOT, PHRASES, TAP_PHRASES, homeLine, type Phrase } from '../src/lib/mascot';
 import { freshProgress, type Progress } from '../src/lib/progress';
 import type { StoredCard } from '../src/lib/srs';
+import { checkPinyin as check } from './pinyinCheck';
 
 // --- Pinyin ---
-
-const TONES: Record<string, number> = {
-  ā: 1, á: 2, ǎ: 3, à: 4, ē: 1, é: 2, ě: 3, è: 4, ī: 1, í: 2, ǐ: 3, ì: 4,
-  ō: 1, ó: 2, ǒ: 3, ò: 4, ū: 1, ú: 2, ǔ: 3, ù: 4, ǖ: 1, ǘ: 2, ǚ: 3, ǜ: 4,
-};
-const tone = (syllable: string) => [...syllable].map((c) => TONES[c] ?? 0).find((t) => t > 0) ?? 0;
-const bare = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '');
 
 /** Caracteres que en estas frases van en tono neutro aunque pinyin-pro les ponga tono (意思 yìsi, 朋友 péngyou). */
 const NEUTRAL_OK = new Set(['思', '友']);
 
-/** Compara el pinyin de la frase, sílaba por sílaba y con tonos, con el de pinyin-pro. */
-function checkPinyin({ zh, py }: Pick<Phrase, 'zh' | 'py'>) {
-  const chars = [...zh].filter((c) => /\p{Script=Han}/u.test(c));
-  const expected = pinyin(chars.join(''), { toneType: 'symbol', type: 'array' });
-  const ours = [...py.normalize('NFC').toLowerCase()].filter((c) => /[a-zü]/.test(c) || c in TONES).join('');
-  let i = 0;
-  chars.forEach((c, k) => {
-    const want = expected[k];
-    const got = [...ours].slice(i, i + [...want].length).join('');
-    i += [...want].length;
-    expect(bare(got), `${zh}: letras de ${c}`).toBe(bare(want));
-    const ok = tone(got) === tone(want) || (tone(got) === 0 && NEUTRAL_OK.has(c));
-    expect(ok, `${zh}: tono de ${c} (escrito «${got}», esperado «${want}»)`).toBe(true);
-  });
-  expect(i, `${zh}: sobran letras en «${py}»`).toBe([...ours].length);
-}
+/** Compara el pinyin de la frase, sílaba por sílaba y con tonos, con el de pinyin-pro (tests/pinyinCheck.ts). */
+const checkPinyin = (phrase: Pick<Phrase, 'zh' | 'py'>) => check(phrase, NEUTRAL_OK);
 
 describe('frases de Xi Bao', () => {
   const all = [...Object.values(PHRASES), ...TAP_PHRASES, { zh: MASCOT.hz, py: MASCOT.py, es: MASCOT.name }];
